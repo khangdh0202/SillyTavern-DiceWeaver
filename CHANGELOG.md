@@ -2,6 +2,16 @@
 
 All notable changes to this project. Versions match `manifest.json`.
 
+## [0.7.0] — 2026-12-04
+
+### Added
+- **Settings tab in the Roll Hub**: the settings are now inside the Hub.
+- **Simple / Advanced mode**: Simple hides the expert controls; nothing is switched off.
+- **Health indicator** on the Dice Weaver button.
+
+### Changed
+- Interface polish shared with the other extensions of the suite.
+
 ## [0.6.1] — 2026-11-03
 
 ### Changed
