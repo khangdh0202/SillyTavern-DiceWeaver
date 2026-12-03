@@ -113,6 +113,54 @@ export function createRenderEngine(deps) {
         return `${value >= 0 ? '+' : '−'}${Math.abs(value)}`;
     }
 
+    /* D4: expand common RPG stat abbreviations (e.g. "OBS 6" → "Observation 6")
+       so roll cards are readable without memorizing shorthand. */
+    const STAT_FULL_NAMES = {
+        STR: 'Strength',
+        DEX: 'Dexterity',
+        CON: 'Constitution',
+        INT: 'Intelligence',
+        WIS: 'Wisdom',
+        CHA: 'Charisma',
+        PER: 'Perception',
+        OBS: 'Observation',
+        AGI: 'Agility',
+        VIT: 'Vitality',
+        LCK: 'Luck',
+        LUK: 'Luck',
+        END: 'Endurance',
+        WIL: 'Willpower',
+        RES: 'Resolve',
+        COMP: 'Composure',
+        STL: 'Stealth',
+        STE: 'Stealth',
+        ATK: 'Attack',
+        DEF: 'Defense',
+        SPD: 'Speed',
+        MAG: 'Magic',
+        ARC: 'Arcana',
+        ATH: 'Athletics',
+        ACR: 'Acrobatics',
+        INS: 'Insight',
+        INV: 'Investigation',
+        MED: 'Medicine',
+        NAT: 'Nature',
+        PRS: 'Persuasion',
+        PERS: 'Persuasion',
+        DEC: 'Deception',
+        ITD: 'Intimidation',
+        SUR: 'Survival',
+    };
+
+    function expandStatLabel(raw) {
+        const text = String(raw ?? '').trim();
+        if (!text) return '';
+        return text.replace(/^([A-Za-z]{2,4})(?=\s|$|:)/, (match, code) => {
+            const full = STAT_FULL_NAMES[code.toUpperCase()];
+            return full ?? match;
+        });
+    }
+
     /* Which rolled dice count toward `natural` (adv/dis/penalty keep a subset).
        Mirrors dice.js rollDice; multi-term rolls are not marked (each term
        keeps its own subset — showing all dice is the honest fallback). */
@@ -173,9 +221,18 @@ export function createRenderEngine(deps) {
         if (roll.character) body.appendChild(el('div', 'dw-char', roll.character));
         if (roll.action) body.appendChild(el('div', 'dw-action', roll.action));
         if (roll.note || roll.stat_label) {
-            const statPart = roll.stat_label ? `${roll.stat_label} → ${signed(roll.modifier)}` : '';
-            const text = [statPart, String(roll.note ?? '').trim()].filter(Boolean).join(' · ');
-            if (text) body.appendChild(el('div', 'dw-note', text));
+            const noteEl = el('div', 'dw-note');
+            const expandedStat = expandStatLabel(roll.stat_label);
+            const noteText = String(roll.note ?? '').trim();
+            if (expandedStat) {
+                const modStr = signed(roll.modifier);
+                const statSpan = el('span', 'dw-stat-mod', `${expandedStat} → ${modStr}`);
+                statSpan.title = t('cardStatModTitle', { stat: expandedStat, mod: modStr });
+                noteEl.appendChild(statSpan);
+                if (noteText) noteEl.appendChild(doc().createTextNode(' · '));
+            }
+            if (noteText) noteEl.appendChild(doc().createTextNode(noteText));
+            if (expandedStat || noteText) body.appendChild(noteEl);
         }
         card.appendChild(body);
 
@@ -185,6 +242,11 @@ export function createRenderEngine(deps) {
         total.appendChild(number);
         result.appendChild(total);
         result.appendChild(el('div', 'dw-outcome', outcomeLabel(roll, t)));
+        if (roll.kind !== 'damage' && roll.dc != null) {
+            const dcSub = el('div', 'dw-dc-sub', t('cardNeedDc', { dc: roll.dc }));
+            dcSub.title = t('cardNeedDcTitle', { dc: roll.dc });
+            result.appendChild(dcSub);
+        }
         card.appendChild(result);
 
         const strip = el('div', 'dw-strip');
@@ -201,10 +263,18 @@ export function createRenderEngine(deps) {
             else if (d20 && value === 1) die.classList.add('dw-die-min');
             strip.appendChild(die);
         });
-        if (roll.modifier) strip.appendChild(el('span', 'dw-mod', signed(roll.modifier)));
+        if (roll.modifier) {
+            const modEl = el('span', 'dw-mod', signed(roll.modifier));
+            modEl.title = t('cardModTitle');
+            strip.appendChild(modEl);
+        }
         if (roll.bonus) strip.appendChild(el('span', 'dw-mod', signed(roll.bonus)));
         strip.appendChild(el('span', 'dw-eq', `= ${roll.total}`));
-        if (roll.kind !== 'damage' && roll.dc != null) strip.appendChild(el('span', 'dw-dc', t('cardVsDc', { dc: roll.dc })));
+        if (roll.kind !== 'damage' && roll.dc != null) {
+            const dcEl = el('span', 'dw-dc', t('cardVsDc', { dc: roll.dc }));
+            dcEl.title = t('cardNeedDcTitle', { dc: roll.dc });
+            strip.appendChild(dcEl);
+        }
         if (roll.adv) {
             const advKey = { adv: 'cardAdv', dis: 'cardDis', advp: 'cardAdvp', disp: 'cardDisp' }[roll.adv];
             strip.appendChild(el('span', `dw-tag dw-tag-${roll.adv}`, t(advKey)));

@@ -24,7 +24,32 @@ export const DEFAULT_SETTINGS = {
     /* UI language: English by default (v0.6.0); 'vi' or 'auto' (follow the
        SillyTavern locale) are opt-in from the settings drawer. */
     lang: 'en',
+    /* Progressive disclosure UI mode: 'simple' for new installs, 'advanced'
+       for existing users who already customized expert controls. Simple mode
+       only hides expert controls — it never disables features. */
+    ui_mode: 'simple',
 };
+
+function isDefaultLadder(ladder) {
+    if (!ladder || typeof ladder !== 'object') return true;
+    const def = DEFAULT_SETTINGS.dc_ladder;
+    return Object.keys(def).every(key => ladder[key] === undefined || Number(ladder[key]) === def[key]);
+}
+
+export function hasCustomizedAdvancedSettings(existing) {
+    if (!existing || typeof existing !== 'object') return false;
+    if (existing.formula !== undefined && existing.formula !== DEFAULT_SETTINGS.formula) return true;
+    if (existing.dc_default !== undefined && Number(existing.dc_default) !== DEFAULT_SETTINGS.dc_default) return true;
+    if (existing.mode !== undefined && existing.mode !== DEFAULT_SETTINGS.mode) return true;
+    if (existing.crit20 !== undefined && Boolean(existing.crit20) !== DEFAULT_SETTINGS.crit20) return true;
+    if (existing.crit1 !== undefined && Boolean(existing.crit1) !== DEFAULT_SETTINGS.crit1) return true;
+    if (existing.fc_miss_threshold !== undefined && Number(existing.fc_miss_threshold) !== DEFAULT_SETTINGS.fc_miss_threshold) return true;
+    if (existing.auto_fallback_to_tags !== undefined && Boolean(existing.auto_fallback_to_tags) !== DEFAULT_SETTINGS.auto_fallback_to_tags) return true;
+    if (existing.trigger_formula !== undefined && String(existing.trigger_formula).trim() !== '') return true;
+    if (existing.characters && typeof existing.characters === 'object' && Object.keys(existing.characters).length > 0) return true;
+    if (existing.dc_ladder !== undefined && !isDefaultLadder(existing.dc_ladder)) return true;
+    return false;
+}
 
 function cloneDefault(value) {
     return (value !== null && typeof value === 'object') ? structuredClone(value) : value;
@@ -38,6 +63,9 @@ function cloneDefault(value) {
 export function getSettingsFrom(extensionSettings, moduleName) {
     const existing = extensionSettings[moduleName];
     if (existing && typeof existing === 'object') {
+        if (existing.ui_mode === undefined) {
+            existing.ui_mode = hasCustomizedAdvancedSettings(existing) ? 'advanced' : 'simple';
+        }
         for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
             if (existing[key] === undefined) existing[key] = cloneDefault(value);
         }

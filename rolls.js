@@ -41,6 +41,8 @@ export function createRollStore(deps) {
        it as unseen again, or the AI keeps narrating the old outcome. */
     const onRollChanged = typeof deps.onRollChanged === 'function' ? deps.onRollChanged : () => {};
     let pendingRolls = [];
+    /* Recent tag parse error/warning for Health indicator. */
+    let lastParseError = null;
     /* Monotonic version bumped on EVERY roll-data mutation — lets the Hub cache
        its collect pass without callbacks (see hub.js dwHubCollectRolls). */
     let rollsVersion = 0;
@@ -51,6 +53,14 @@ export function createRollStore(deps) {
 
     function clearPendingRolls() {
         pendingRolls = [];
+    }
+
+    function getParseError() {
+        return lastParseError;
+    }
+
+    function clearParseError() {
+        lastParseError = null;
     }
 
     function insertRoll(messageId, payload) {
@@ -375,6 +385,21 @@ export function createRollStore(deps) {
             },
         };
         const extracted = extractRollTags(mes.mes, tagOpts);
+        if (!extracted.rolls.length) {
+            lastParseError = {
+                ts: Date.now(),
+                messageId,
+                reason: 'malformed_tag',
+            };
+        } else if (extracted.rolls.some(r => r.action === '[the reply was cut off before the action was written]')) {
+            lastParseError = {
+                ts: Date.now(),
+                messageId,
+                reason: 'cut_off_tag',
+            };
+        } else if (lastParseError && lastParseError.messageId === messageId) {
+            lastParseError = null;
+        }
         /* Re-parse of a tag that was ALREADY parsed: streaming fires
            GENERATION_ENDED (fallback parse) before MESSAGE_RECEIVED, and a
            slower async handler holding the raw reply can write the `<roll>`
@@ -447,6 +472,8 @@ export function createRollStore(deps) {
         reconcileEditedMessage,
         parseMessageRollTags,
         clearPendingRolls,
+        getParseError,
+        clearParseError,
         getRollsVersion: () => rollsVersion,
         bumpRollsVersion,
     };

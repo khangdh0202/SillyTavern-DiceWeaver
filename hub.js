@@ -46,6 +46,13 @@ export function createDwHub(deps) {
     const getRollsVersion = typeof deps.getRollsVersion === 'function' ? deps.getRollsVersion : null;
     const getFcMissState = typeof deps.getFcMissState === 'function' ? deps.getFcMissState : null;
     const resetFcMisses = typeof deps.resetFcMisses === 'function' ? deps.resetFcMisses : null;
+    const getHealthState = typeof deps.getHealthState === 'function' ? deps.getHealthState : null;
+    const openApiConnections = typeof deps.openApiConnections === 'function' ? deps.openApiConnections : null;
+    const renderSettingsPanel = typeof deps.renderSettingsPanel === 'function' ? deps.renderSettingsPanel : null;
+    const saveSettingsDebounced = typeof deps.saveSettingsDebounced === 'function' ? deps.saveSettingsDebounced : () => {};
+    const updateDirective = typeof deps.updateDirective === 'function' ? deps.updateDirective : () => {};
+    const syncLauncher = typeof deps.syncLauncher === 'function' ? deps.syncLauncher : () => {};
+    const clearParseError = typeof deps.clearParseError === 'function' ? deps.clearParseError : () => {};
 
     const documentRef = () => deps.document ?? globalThis.document;
 
@@ -58,8 +65,36 @@ export function createDwHub(deps) {
 
     /* Open-popup region refs (all null while the popup is closed). */
     let ui = null;
+    let activeTab = 'rolls';
     const dwHubFilter = { text: '', character: '', outcome: '', source: '' };
     let listLimit = LIST_PAGE;
+
+    function resolveHealth() {
+        if (getHealthState) return getHealthState();
+        const settings = getSettings();
+        if (!settings.enabled) {
+            return {
+                level: 'idle',
+                shortLabel: t('healthLabelIdle'),
+                headline: t('healthDisabledTitle'),
+                detail: t('healthDisabledDesc'),
+                apiConnected: null,
+                activeMethod: 'off',
+                feedEnabled: Boolean(settings.feed_results_to_ai),
+                issues: [],
+            };
+        }
+        return {
+            level: 'ok',
+            shortLabel: t('healthLabelOk'),
+            headline: toolSupported() && settings.mode !== 'tag_only' ? t('healthToolModeTitle') : t('healthTagModeTitle'),
+            detail: dwHubModeNote(),
+            apiConnected: null,
+            activeMethod: toolSupported() && settings.mode !== 'tag_only' ? 'tool' : 'tag',
+            feedEnabled: Boolean(settings.feed_results_to_ai),
+            issues: [],
+        };
+    }
 
     function dwHubMakeEl(tag, className = '', text = null) {
         const node = documentRef().createElement(tag);
@@ -189,6 +224,8 @@ export function createDwHub(deps) {
     function dwHubModeNote() {
         const settings = getSettings();
         if (!settings.enabled) return t('noteDisabled');
+        const health = getHealthState ? getHealthState() : null;
+        if (health && health.apiConnected === false) return t('noteApiDisconnected');
         const notes = [];
         if (settings.mode === 'tag_only') {
             notes.push(t('noteTagMode'));
@@ -211,16 +248,22 @@ export function createDwHub(deps) {
         if (!button) return;
 
         const settings = getSettings();
+        const health = resolveHealth();
         const count = dwHubCollectRolls().length;
-        const functional = settings.enabled && (settings.mode === 'tag_only' || toolSupported());
-        const degraded = settings.enabled && settings.mode === 'fc_only' && !toolSupported();
 
         const badge = button.querySelector('.dw-sendform-badge');
         if (badge) badge.textContent = String(count);
 
-        button.classList.toggle('dw-ready', functional && !degraded);
+        const dot = button.querySelector('.dw-health-dot');
+        if (dot) {
+            dot.className = `dw-health-dot dw-health-${health.level}`;
+            dot.title = t('healthDotTitle', { status: health.shortLabel });
+            dot.setAttribute('aria-label', t('healthDotTitle', { status: health.shortLabel }));
+        }
+
+        button.classList.toggle('dw-ready', health.level === 'ok');
         button.classList.toggle('dw-off', !settings.enabled);
-        button.classList.toggle('dw-warn', degraded);
+        button.classList.toggle('dw-warn', health.level === 'warn' || health.level === 'error');
         button.title = !settings.enabled ? t('hubOffTitle') : t('hubTitle', { count });
         button.setAttribute('aria-label', t('hubAria'));
     }
@@ -237,15 +280,29 @@ export function createDwHub(deps) {
             button.tabIndex = 0;
             button.setAttribute('role', 'button');
             button.setAttribute('aria-label', t('hubAria'));
+            const dot = dwHubMakeEl('span', 'dw-health-dot dw-health-ok');
+            dot.tabIndex = 0;
+            dot.setAttribute('role', 'button');
+            const openHealth = event => {
+                event.stopPropagation();
+                showDwHubPopup({ tab: 'health' });
+            };
+            dot.addEventListener('click', openHealth);
+            dot.addEventListener('keydown', event => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    openHealth(event);
+                }
+            });
             const label = dwHubMakeEl('span', 'dw-sendform-label', 'Dice Weaver');
             const badge = dwHubMakeEl('span', 'dw-sendform-badge');
             badge.setAttribute('aria-live', 'polite');
-            button.append(iconEl('fa-dice-d20'), label, badge);
-            button.addEventListener('click', () => showDwHubPopup());
+            button.append(dot, iconEl('fa-dice-d20'), label, badge);
+            button.addEventListener('click', () => showDwHubPopup({ tab: 'rolls' }));
             button.addEventListener('keydown', event => {
                 if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault();
-                    showDwHubPopup();
+                    showDwHubPopup({ tab: 'rolls' });
                 }
             });
         }
@@ -278,6 +335,7 @@ export function createDwHub(deps) {
 
     function buildHeader() {
         const settings = getSettings();
+        const health = resolveHealth();
         const header = dwHubMakeEl('div', 'dw-hub-hero');
         const icon = dwHubMakeEl('div', 'dw-hub-hero-icon');
         icon.append(iconEl('fa-dice-d20'));
@@ -288,28 +346,76 @@ export function createDwHub(deps) {
             dwHubMakeEl('div', 'dw-hub-hero-sub', dwHubModeNote()),
         );
 
-        const modeLabel = settings.mode === 'auto' ? t('chipModeAuto') : settings.mode === 'fc_only' ? t('sourceFc') : settings.mode === 'tag_only' ? t('sourceTag') : String(settings.mode);
         const chips = dwHubMakeEl('div', 'dw-hub-hero-chips');
-        chips.append(
-            dwHubMakeChip(settings.enabled ? t('chipOn') : t('chipOff'), settings.enabled ? 'dw-hub-chip-good' : 'dw-hub-chip-bad'),
-            dwHubMakeChip(modeLabel, 'dw-hub-chip-info'),
-            dwHubMakeChip(toolSupported() ? t('chipFcOk') : t('chipFcNo'), toolSupported() ? 'dw-hub-chip-good' : 'dw-hub-chip-muted'),
-        );
-        /* Make the FC→tag fallback VISIBLE, with a one-click reset. */
-        if (getFcMissState && getFcMissState().fallbackActive) {
-            chips.append(dwHubMakeChip(t('chipFallback'), 'dw-hub-chip-bad'));
-            if (resetFcMisses) {
-                const resetBtn = makeButton('dw-hub-chip dw-hub-chip-info dw-hub-reset-fc', { label: t('chipFallbackReset'), title: t('chipFallbackResetTitle') });
-                resetBtn.addEventListener('click', () => {
-                    resetFcMisses();
-                    refreshRegions();
-                });
-                chips.append(resetBtn);
-            }
+        const healthBtn = dwHubMakeEl('button', 'dw-health-pill dw-hub-health-pill');
+        healthBtn.type = 'button';
+        healthBtn.title = t('healthDotTitle', { status: health.shortLabel });
+        const dot = dwHubMakeEl('span', `dw-health-dot dw-health-${health.level}`);
+        dot.setAttribute('aria-hidden', 'true');
+        healthBtn.append(dot, dwHubMakeEl('span', '', health.shortLabel));
+        healthBtn.addEventListener('click', () => switchTab('health'));
+        chips.append(healthBtn);
+
+        if (getFcMissState && getFcMissState().fallbackActive && resetFcMisses) {
+            const resetBtn = makeButton('dw-hub-chip dw-hub-chip-info dw-hub-reset-fc', { label: t('chipFallbackReset'), title: t('chipFallbackResetTitle') });
+            resetBtn.addEventListener('click', () => {
+                resetFcMisses();
+                refreshRegions();
+            });
+            chips.append(resetBtn);
         }
 
         header.append(icon, main, chips);
         return header;
+    }
+
+    function buildTabs() {
+        const health = resolveHealth();
+        const nav = dwHubMakeEl('div', 'dw-hub-tabs');
+        nav.setAttribute('role', 'tablist');
+        const tabs = [
+            { id: 'rolls', icon: 'fa-dice-d20', label: t('tabRolls') },
+            { id: 'settings', icon: 'fa-sliders', label: t('tabSettings') },
+            { id: 'health', icon: null, label: t('tabHealth'), dotLevel: health.level },
+        ];
+        for (const tab of tabs) {
+            const btn = dwHubMakeEl('button', `dw-hub-tab${activeTab === tab.id ? ' dw-hub-tab-active' : ''}`);
+            btn.type = 'button';
+            btn.setAttribute('role', 'tab');
+            btn.setAttribute('aria-selected', String(activeTab === tab.id));
+            if (tab.dotLevel) {
+                const dot = dwHubMakeEl('span', `dw-health-dot dw-health-${tab.dotLevel}`);
+                dot.setAttribute('aria-hidden', 'true');
+                btn.append(dot);
+            } else if (tab.icon) {
+                btn.append(iconEl(tab.icon));
+            }
+            btn.append(dwHubMakeEl('span', '', tab.label));
+            btn.addEventListener('click', () => switchTab(tab.id));
+            nav.append(btn);
+        }
+        return nav;
+    }
+
+    function switchTab(nextTab) {
+        const valid = ['rolls', 'settings', 'health'].includes(nextTab) ? nextTab : 'rolls';
+        if (activeTab === valid && ui?.root?.isConnected) return;
+        activeTab = valid;
+        if (!ui?.root?.isConnected) return;
+        swapRegion('tabs', buildTabs);
+        if (ui.rollsPane) ui.rollsPane.hidden = activeTab !== 'rolls';
+        if (ui.settingsPane) {
+            ui.settingsPane.hidden = activeTab !== 'settings';
+            if (activeTab === 'settings' && renderSettingsPanel) {
+                renderSettingsPanel(ui.settingsPane, {
+                    onLanguageChange: () => renderDwHubPopup(),
+                });
+            }
+        }
+        if (ui.healthPane) {
+            ui.healthPane.hidden = activeTab !== 'health';
+            if (activeTab === 'health') swapRegion('healthPane', buildHealthPane);
+        }
     }
 
     function makeStat(value, label, className = '') {
@@ -366,16 +472,30 @@ export function createDwHub(deps) {
      * Quick roll (static region — survives every refresh)
      * ------------------------------------------------------------------------- */
 
-    function attachToLastAiMessage(payload) {
+    function findLastAiMessageTarget() {
         const context = getContext();
-        for (let i = context.chat.length - 1; i >= 0; i--) {
-            const mes = context.chat[i];
+        const chat = Array.isArray(context?.chat) ? context.chat : [];
+        for (let i = chat.length - 1; i >= 0; i--) {
+            const mes = chat[i];
             if (mes && !mes.is_user && !mes.is_system) {
-                insertRoll(i, payload);
-                return true;
+                return { messageId: i, name: String(mes.name ?? '').trim() || String(getActiveCharName() ?? '').trim() || 'AI' };
             }
         }
-        return false;
+        return null;
+    }
+
+    function quickTargetText() {
+        const target = findLastAiMessageTarget();
+        return target
+            ? t('quickTargetMsg', { name: target.name, n: target.messageId + 1 })
+            : t('quickTargetNew');
+    }
+
+    function attachToLastAiMessage(payload) {
+        const target = findLastAiMessageTarget();
+        if (!target) return false;
+        insertRoll(target.messageId, payload);
+        return true;
     }
 
     function buildQuickRoll() {
@@ -416,10 +536,10 @@ export function createDwHub(deps) {
 
         const adv = makeSelect('dw-hub-q-adv', t('manualAdvNone'), [['', t('manualAdvNone')], ['adv', t('manualAdv')], ['dis', t('manualDis')], ['advp', t('manualAdvp')], ['disp', t('manualDisp')]], '');
 
-        const fire = makeButton('dw-hub-btn dw-hub-btn-primary', { icon: 'fa-dice-d20', label: t('manualFire') });
+        const fire = makeButton('dw-hub-btn dw-hub-btn-primary', { icon: 'fa-dice-d20', label: t('quickFireLabel') });
         const error = dwHubMakeEl('div', 'dw-hub-q-error');
         error.setAttribute('role', 'alert');
-        const hint = dwHubMakeEl('div', 'dw-hub-q-hint', t('quickHint'));
+        const targetInfo = dwHubMakeEl('div', 'dw-hub-q-target', quickTargetText());
 
         formula.addEventListener('input', () => {
             error.textContent = '';
@@ -488,8 +608,8 @@ export function createDwHub(deps) {
         rowA.append(name, action);
         const rowB = dwHubMakeEl('div', 'dw-hub-q-row');
         rowB.append(formula, dc, adv, fire);
-        section.append(rowA, rowB, error, hint, datalist);
-        return { section, datalist };
+        section.append(rowA, rowB, error, targetInfo, datalist);
+        return { section, datalist, targetInfo };
     }
 
     /* ---------------------------------------------------------------------------
@@ -644,10 +764,129 @@ export function createDwHub(deps) {
             dwHubMakeEl('div', 'dw-hub-empty-title', hasAny ? t('emptyTitleFiltered') : t('emptyTitleEmpty')),
             dwHubMakeEl('div', 'dw-hub-empty-sub', hasAny ? t('emptySubFiltered') : t('emptySubEmpty')),
         );
+        if (!hasAny) {
+            empty.append(dwHubMakeEl('div', 'dw-hub-empty-example', t('emptyTryExample')));
+            const activeTrigger = String(getCharSettings(getActiveCharName()).trigger ?? '').trim();
+            if (!activeTrigger) {
+                const ctaWrap = dwHubMakeEl('div', 'dw-hub-empty-cta');
+                ctaWrap.append(dwHubMakeEl('span', 'dw-hub-empty-cta-hint', t('emptyTriggerHint')));
+                const ctaBtn = makeButton('dw-hub-btn dw-hub-btn-primary', { icon: 'fa-bolt', label: t('emptyTriggerCta') });
+                ctaBtn.addEventListener('click', () => {
+                    getSettings().trigger = '!roll';
+                    saveSettingsDebounced();
+                    updateDirective();
+                    syncLauncher();
+                    toastr.success(t('triggerPresetSet', { trigger: '!roll' }), 'Dice Weaver');
+                    refreshRegions();
+                });
+                ctaWrap.append(ctaBtn);
+                empty.append(ctaWrap);
+            }
+        }
         return empty;
     }
 
+    function buildHealthPane() {
+        const health = resolveHealth();
+        const pane = dwHubMakeEl('div', 'dw-hub-health-pane');
+        pane.hidden = activeTab !== 'health';
+
+        const banner = dwHubMakeEl('div', `dw-hub-card dw-health-banner dw-health-banner-${health.level}`);
+        const bannerHead = dwHubMakeEl('div', 'dw-health-banner-head');
+        const dot = dwHubMakeEl('span', `dw-health-dot dw-health-${health.level}`);
+        dot.setAttribute('aria-hidden', 'true');
+        bannerHead.append(dot, dwHubMakeEl('div', 'dw-health-banner-title', health.headline));
+        banner.append(bannerHead, dwHubMakeEl('div', 'dw-health-banner-desc', health.detail));
+
+        if (health.apiConnected === false) {
+            const connectBtn = makeButton('dw-hub-btn dw-hub-btn-primary dw-health-action', { icon: 'fa-plug', label: t('healthConnectBtn') });
+            connectBtn.addEventListener('click', () => {
+                const dialog = ui?.root?.closest?.('.popup');
+                dialog?.querySelector?.('.popup-button-ok')?.click();
+                setTimeout(() => {
+                    const opened = openApiConnections ? openApiConnections() : false;
+                    if (!opened) toastr.info(t('healthConnectMissing'), 'Dice Weaver');
+                }, 60);
+            });
+            banner.append(connectBtn);
+        } else if (!getSettings().enabled) {
+            const enableBtn = makeButton('dw-hub-btn dw-hub-btn-primary dw-health-action', { icon: 'fa-power-off', label: t('healthEnableBtn') });
+            enableBtn.addEventListener('click', () => {
+                getSettings().enabled = true;
+                saveSettingsDebounced();
+                updateDirective();
+                syncLauncher();
+                refreshRegions();
+            });
+            banner.append(enableBtn);
+        }
+        pane.append(banner);
+
+        for (const issue of health.issues ?? []) {
+            const card = dwHubMakeEl('div', 'dw-hub-card dw-health-issue');
+            const body = dwHubMakeEl('div', 'dw-health-issue-body');
+            body.append(
+                dwHubMakeEl('div', 'dw-health-issue-title', issue.title),
+                dwHubMakeEl('div', 'dw-health-issue-desc', issue.desc),
+            );
+            card.append(body);
+            if (issue.action === 'enable_feed') {
+                const btn = makeButton('dw-hub-btn dw-hub-btn-primary', { icon: 'fa-check', label: t('healthFeedTurnOnBtn') });
+                btn.addEventListener('click', () => {
+                    getSettings().feed_results_to_ai = true;
+                    saveSettingsDebounced();
+                    updateDirective();
+                    syncLauncher();
+                    toastr.success(t('healthFeedTurnedOn'), 'Dice Weaver');
+                    refreshRegions();
+                });
+                card.append(btn);
+            } else if (issue.action === 'reset_fc' && resetFcMisses) {
+                const btn = makeButton('dw-hub-btn', { icon: 'fa-rotate-left', label: t('chipFallbackReset') });
+                btn.addEventListener('click', () => {
+                    resetFcMisses();
+                    refreshRegions();
+                });
+                card.append(btn);
+            } else if (issue.action === 'dismiss_parse') {
+                const btn = makeButton('dw-hub-btn', { label: t('healthParseErrDismiss') });
+                btn.addEventListener('click', () => {
+                    clearParseError();
+                    refreshRegions();
+                });
+                card.append(btn);
+            }
+            pane.append(card);
+        }
+
+        const checksCard = dwHubMakeEl('div', 'dw-hub-card dw-health-checks');
+        checksCard.append(dwHubMakeEl('div', 'dw-hub-section-title', t('healthChecksTitle')));
+        const apiLabel = health.apiConnected === true
+            ? t('healthStatusConnected')
+            : health.apiConnected === false
+                ? t('healthStatusDisconnected')
+                : t('healthStatusUnknown');
+        const methodLabel = health.activeMethod === 'tool'
+            ? t('healthMethodTool')
+            : health.activeMethod === 'tag'
+                ? t('healthMethodTag')
+                : t('healthMethodOff');
+        const feedLabel = health.feedEnabled ? t('on') : t('off');
+        for (const [label, val] of [
+            [t('healthCheckApi'), apiLabel],
+            [t('healthCheckMode'), methodLabel],
+            [t('healthCheckFeed'), feedLabel],
+        ]) {
+            const row = dwHubMakeEl('div', 'dw-health-check-row');
+            row.append(dwHubMakeEl('span', 'dw-health-check-label', label), dwHubMakeEl('span', 'dw-health-check-val', val));
+            checksCard.append(row);
+        }
+        pane.append(checksCard);
+        return pane;
+    }
+
     function buildFooter() {
+        const wrap = dwHubMakeEl('div', 'dw-hub-footer-wrap');
         const footer = dwHubMakeEl('div', 'dw-hub-footer');
         const left = dwHubMakeEl('div', 'dw-hub-footer-group');
 
@@ -679,6 +918,22 @@ export function createDwHub(deps) {
         });
         left.append(rescan, exportBtn);
 
+        const right = dwHubMakeEl('div', 'dw-hub-footer-group');
+        /* D5: developer/command note moved into an info popover instead of cluttering the footer. */
+        const infoPopover = dwHubMakeEl('div', 'dw-hub-info-popover');
+        infoPopover.hidden = true;
+        infoPopover.append(
+            dwHubMakeEl('div', 'dw-hub-info-title', t('infoPopoverTitle')),
+            dwHubMakeEl('div', 'dw-hub-info-body', t('footerNote')),
+        );
+        const infoBtn = makeButton('dw-hub-icon-btn dw-hub-info-btn', { icon: 'fa-circle-info', title: t('infoBtnTitle') });
+        infoBtn.setAttribute('aria-expanded', 'false');
+        infoBtn.addEventListener('click', () => {
+            const next = !infoPopover.hidden;
+            infoPopover.hidden = next;
+            infoBtn.setAttribute('aria-expanded', String(!next));
+        });
+
         /* Destructive action kept apart from the harmless ones. */
         const clearAll = makeButton('dw-hub-btn dw-hub-danger', { icon: 'fa-trash-can', label: t('clearAllBtn'), title: t('clearAllTitle') });
         clearAll.addEventListener('click', async () => {
@@ -696,8 +951,10 @@ export function createDwHub(deps) {
             toastr.success(t('clearAllDone', { count: deleted }), 'Dice Weaver');
         });
 
-        footer.append(left, clearAll);
-        return footer;
+        right.append(infoBtn, clearAll);
+        footer.append(left, right);
+        wrap.append(footer, infoPopover);
+        return wrap;
     }
 
     /* ---------------------------------------------------------------------------
@@ -738,22 +995,31 @@ export function createDwHub(deps) {
 
     function refreshRegions() {
         updateDwHubBadge();
+        syncLauncher();
         if (!ui?.root?.isConnected) return;
         swapRegion('header', buildHeader);
+        swapRegion('tabs', buildTabs);
         swapRegion('stats', buildStats);
+        if (ui.targetInfo) ui.targetInfo.textContent = quickTargetText();
         /* Re-filling a <select> the user is interacting with would close it. */
-        if (documentRef().activeElement !== ui.characterSelect) fillCharacterFilter(ui.characterSelect);
-        fillNameDatalist(ui.datalist);
+        if (ui.characterSelect && documentRef().activeElement !== ui.characterSelect) fillCharacterFilter(ui.characterSelect);
+        if (ui.datalist) fillNameDatalist(ui.datalist);
         refreshList();
+        if (ui.healthPane?.isConnected) swapRegion('healthPane', buildHealthPane);
     }
 
     function renderDwHubPopup() {
         if (!ui?.root) return;
         const shell = dwHubMakeEl('div', 'dw-hub-shell');
         ui.header = buildHeader();
+        ui.tabs = buildTabs();
+
+        const rollsPane = dwHubMakeEl('div', 'dw-hub-rolls-pane');
+        rollsPane.hidden = activeTab !== 'rolls';
         ui.stats = buildStats();
         const quick = buildQuickRoll();
         ui.datalist = quick.datalist;
+        ui.targetInfo = quick.targetInfo;
         fillNameDatalist(ui.datalist);
         const filter = buildFilterBar();
         ui.characterSelect = filter.characterSelect;
@@ -763,18 +1029,34 @@ export function createDwHub(deps) {
         listCard.append(dwHubMakeEl('div', 'dw-hub-section-title', t('listTitle')), filter.bar);
         ui.list = dwHubMakeEl('div', 'dw-hub-list');
         listCard.append(ui.list);
+        rollsPane.append(ui.stats, quick.section, listCard, buildFooter());
+        ui.rollsPane = rollsPane;
 
-        shell.append(ui.header, ui.stats, quick.section, listCard, buildFooter(), dwHubMakeEl('div', 'dw-hub-footer-note', t('footerNote')));
+        const settingsPane = dwHubMakeEl('div', 'dw-hub-settings-pane');
+        settingsPane.hidden = activeTab !== 'settings';
+        ui.settingsPane = settingsPane;
+        if (activeTab === 'settings' && renderSettingsPanel) {
+            renderSettingsPanel(settingsPane, {
+                onLanguageChange: () => renderDwHubPopup(),
+            });
+        }
+
+        ui.healthPane = buildHealthPane();
+
+        shell.append(ui.header, ui.tabs, rollsPane, settingsPane, ui.healthPane);
         ui.root.replaceChildren(shell);
         refreshList({ keepScroll: false });
     }
 
-    function showDwHubPopup() {
+    function showDwHubPopup(options = {}) {
+        const requestedTab = ['rolls', 'settings', 'health'].includes(options?.tab) ? options.tab : 'rolls';
         if (ui?.root?.isConnected) {
+            if (options?.tab) switchTab(requestedTab);
             refreshRegions();
             return Promise.resolve();
         }
 
+        activeTab = requestedTab;
         const root = dwHubMakeEl('div', 'dw-hub-popup');
         root.id = 'dw_popup';
         ui = { root };

@@ -525,6 +525,15 @@ export function extractRollTags(text, opts = {}) {
     /* Debris cleanup: closers whose opener was already converted above and
        the truncated `</roll_` stub a streaming cut leaves at the end. */
     replaced = replaced.replace(ROLL_STRAY_CLOSER_RE, '').replace(ROLL_STRAY_STUB_RE, '');
+    /* X1: If the AI placed <roll> at the very start of its reply, moving the
+       leading marker(s) to the end keeps SillyTavern's Recent Chats preview
+       clean without altering marker format or breaking roll re-parsing. */
+    const leadingMatch = replaced.match(/^([ \t]*(?:\[dice:#[0-9a-f]{6,12}[^\]]*\][ \t]*\r?\n?)+)([\s\S]+)$/i);
+    if (leadingMatch && leadingMatch[2].trim()) {
+        const markers = leadingMatch[1].trim();
+        const prose = leadingMatch[2].trim();
+        replaced = `${prose}\n${markers}`;
+    }
     return { text: replaced, rolls };
 }
 

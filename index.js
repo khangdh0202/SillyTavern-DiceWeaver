@@ -241,6 +241,109 @@ function useTagMode() {
     return !toolSupported();
 }
 
+function isApiConnected() {
+    const ctx = getContext();
+    const status = ctx?.onlineStatus ?? globalThis.online_status;
+    if (status === undefined || status === null) return null;
+    const normalized = String(status).trim().toLowerCase();
+    return normalized !== '' && normalized !== 'no_connection' && normalized !== 'none' && normalized !== 'disconnected';
+}
+
+function openApiConnections() {
+    const btn = globalThis.document?.getElementById('api_button');
+    if (btn && typeof btn.click === 'function') {
+        btn.click();
+        return true;
+    }
+    return false;
+}
+
+function getHealthState() {
+    const t = getT();
+    const settings = getSettings();
+    const apiConnected = isApiConnected();
+    const charName = getActiveCharName();
+    const charSettings = getCharSettings(charName);
+    const feedEnabled = Boolean(charSettings.feed_results_to_ai);
+    const fallback = fcFallbackActive();
+    const parseErr = store.getParseError();
+
+    if (!settings.enabled) {
+        return {
+            level: 'idle',
+            shortLabel: t('healthLabelIdle'),
+            headline: t('healthDisabledTitle'),
+            detail: t('healthDisabledDesc'),
+            apiConnected,
+            activeMethod: 'off',
+            feedEnabled,
+            issues: [],
+        };
+    }
+
+    const activeTag = useTagMode() || !toolSupported() || fallback;
+    const activeMethod = activeTag ? 'tag' : 'tool';
+
+    if (apiConnected === false) {
+        return {
+            level: 'error',
+            shortLabel: t('healthLabelError'),
+            headline: t('healthApiDisconnectedTitle'),
+            detail: t('healthApiDisconnectedDesc'),
+            apiConnected: false,
+            activeMethod,
+            feedEnabled,
+            issues: [],
+        };
+    }
+
+    const issues = [];
+    if (activeTag && !feedEnabled) {
+        issues.push({
+            id: 'feed_off',
+            title: t('healthFeedOffTitle'),
+            desc: t('healthFeedOffDesc'),
+            action: 'enable_feed',
+        });
+    }
+    if (fallback) {
+        issues.push({
+            id: 'fc_fallback',
+            title: t('healthFcFallbackTitle'),
+            desc: t('healthFcFallbackDesc', { threshold: fcMissThreshold() }),
+            action: 'reset_fc',
+        });
+    }
+    if (parseErr) {
+        const msgNum = Number.isInteger(parseErr.messageId) ? parseErr.messageId + 1 : '?';
+        issues.push({
+            id: 'parse_error',
+            title: t('healthParseErrTitle'),
+            desc: parseErr.reason === 'cut_off_tag'
+                ? t('healthParseErrCutoff', { n: msgNum })
+                : t('healthParseErrMalformed', { n: msgNum }),
+            action: 'dismiss_parse',
+        });
+    }
+
+    const hasWarnings = issues.length > 0 || (settings.mode === 'fc_only' && !toolSupported());
+    const headline = activeMethod === 'tool' ? t('healthToolModeTitle') : t('healthTagModeTitle');
+    const detail = activeMethod === 'tool'
+        ? t('healthToolModeDesc')
+        : (settings.mode === 'tag_only' ? t('healthTagModeManualDesc') : t('healthTagModeAutoDesc'));
+
+    return {
+        level: hasWarnings ? 'warn' : 'ok',
+        shortLabel: hasWarnings ? t('healthLabelWarn') : t('healthLabelOk'),
+        headline,
+        detail,
+        apiConnected,
+        activeMethod,
+        feedEnabled,
+        issues,
+    };
+}
+
 /* ---------------------------------------------------------------------------
  * Directive + forced roll (prompt-side logic)
  * ------------------------------------------------------------------------- */
@@ -413,7 +516,9 @@ const settingsUI = createSettingsUI({
     makeId,
     buildRollCard: engine.buildRollCard,
     getT,
+    getHealthState,
     /* Late-bound: hub is created below; called only from UI events. */
+    openHub: opts => hub.showDwHubPopup(opts),
     onSettingsChanged: () => hub.syncDwHub(),
 });
 
@@ -441,6 +546,13 @@ const hub = createDwHub({
     event_types,
     getFcMissState,
     resetFcMisses,
+    getHealthState,
+    openApiConnections,
+    renderSettingsPanel: settingsUI.renderSettingsPanel,
+    saveSettingsDebounced,
+    updateDirective,
+    syncLauncher: settingsUI.syncLauncher,
+    clearParseError: store.clearParseError,
     getRollsVersion: store.getRollsVersion,
     getT,
 });
@@ -699,6 +811,7 @@ jQuery(() => {
     });
     eventSource.on(event_types.CHAT_CHANGED, () => {
         store.clearPendingRolls();
+        store.clearParseError();
         forcedRoll = null;
         fcMisses = 0;
         currentTurnMessageId = null;
@@ -716,11 +829,15 @@ jQuery(() => {
     eventSource.on(event_types.APP_READY, () => {
         migrateCharSettings(getSettings(), getContext(), saveSettingsDebounced);
         settingsUI.refreshCharOptions();
+        settingsUI.syncLauncher();
         updateDirective();
         engine.invalidateAvatarCache();
         engine.renderAllRolls();
         engine.scheduleRollSweep(900);
     });
+    for (const apiEvent of [event_types.ONLINE_STATUS_CHANGED, event_types.MAIN_API_CHANGED, event_types.SETTINGS_UPDATED]) {
+        if (apiEvent) eventSource.on(apiEvent, () => hub.syncDwHub());
+    }
     eventSource.on(event_types.GENERATION_STARTED, (type, params, isDryRun) => {
         resultsFeed.handleGenerationStarted(type, isDryRun);
         /* B11: dry runs (token counting, prompt itemization) and quiet
